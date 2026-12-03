@@ -29,11 +29,11 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python instamart_tracker.py
+        run: xvfb-run --auto-servernum python instamart_tracker.py
 
       - name: Save updated state.json
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add state.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update deal state" && git push)v
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update deal state" && git push)
