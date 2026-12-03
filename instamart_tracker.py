@@ -4,15 +4,16 @@ import time
 from urllib.parse import quote, urlparse, parse_qs, urlencode, urlunparse
 import requests
 from playwright.sync_api import sync_playwright
+from playwright_stealth import stealth_sync
 
 # --- CONFIGURATION ---
 PRIMARY_STORE_ID = "1388138"
 SECONDARY_STORE_ID = "1404886"
-LAT = 12.90157  # Replace with your exact Google Maps latitude
-LNG = 80.22330  # Replace with your exact Google Maps longitude
+LAT = 12.95161  # Replace with your exact Google Maps latitude
+LNG = 80.14097  # Replace with your exact Google Maps longitude
 
-SEARCH_QUERIES = ["Chocolates","Noice","Dry Fruits","Beverages", "Prawns", "Sweets", "Pistachios"]  # Add more categories as needed, e.g. ["Chocolates", "Dry Fruits"]
-TOP_N = 5
+SEARCH_QUERIES = ["Chocolates"]
+TOP_N = 10
 MIN_DISCOUNT_PERCENT = 40
 
 STATE_FILE = "state.json"
@@ -87,8 +88,7 @@ def parse_products(api_json):
 
 def send_telegram(message):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("Telegram credentials missing:\n" + message)
-        return
+        raise RuntimeError("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID environment variables.")
 
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
@@ -107,9 +107,14 @@ def run_instamart_check():
     any_new_deals_sent = False
 
     with sync_playwright() as p:
+        # headless=False runs inside xvfb virtual display on GitHub Actions
         browser = p.chromium.launch(
-            headless=True,
-            args=["--disable-blink-features=AutomationControlled"],
+            headless=False,
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+            ],
         )
         context = browser.new_context(
             user_agent=(
@@ -138,6 +143,12 @@ def run_instamart_check():
         ])
 
         page = context.new_page()
+        stealth_sync(page)
+
+        print("Loading Swiggy Instamart homepage...")
+        page.goto("https://www.swiggy.com/instamart", wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(5000)
+        print("Page title after warmup:", page.title())
 
         def intercept_search(route):
             req = route.request
@@ -165,17 +176,23 @@ def run_instamart_check():
             if idx_q > 0:
                 page.wait_for_timeout(2000)
 
+            print(f"Checking query: {query}")
             search_url = f"https://www.swiggy.com/instamart/search?custom_back=true&query={quote(query)}"
 
-            with page.expect_response(
-                lambda res: "/api/instamart/search/v2" in res.url and res.status == 200,
-                timeout=30000,
-            ) as response_info:
-                page.goto(search_url, wait_until="domcontentloaded")
+            try:
+                with page.expect_response(
+                    lambda res: "/api/instamart/search/v2" in res.url and res.status == 200,
+                    timeout=45000,
+                ) as response_info:
+                    page.goto(search_url, wait_until="domcontentloaded", timeout=45000)
+            except Exception as e:
+                print(f"Search timed out. Current URL: {page.url} | Title: {page.title()}")
+                raise e
 
             data = response_info.value.json()
             products = parse_products(data)
             products.sort(key=lambda x: x["discount_pct"], reverse=True)
+            print(f"Parsed {len(products)} in-stock items for '{query}'.")
 
             top_deals = [item for item in products[:TOP_N] if item["discount_pct"] >= MIN_DISCOUNT_PERCENT]
             new_or_dropped = []
